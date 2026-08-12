@@ -17,6 +17,8 @@ import { promisify } from "node:util";
 
 import {
   SANDBOX_AGENTS,
+  type NetworkHost,
+  type NetworkLog,
   type SandboxAgent,
   type SandboxErrorKind,
   type SandboxSummary,
@@ -25,7 +27,7 @@ import {
 // Re-exported so server-side callers can import everything from one place. Client code
 // must import these from ./sandbox-shared instead — see the note in that file.
 export { SANDBOX_AGENTS };
-export type { SandboxAgent, SandboxErrorKind, SandboxSummary };
+export type { NetworkHost, NetworkLog, SandboxAgent, SandboxErrorKind, SandboxSummary };
 
 const execFileAsync = promisify(execFile);
 
@@ -413,14 +415,82 @@ export async function removeSandbox(name: string, opts: RunOptions = {}): Promis
   return truncate([stdout, stderr].filter(Boolean).join("\n").trim());
 }
 
+function normalizeNetworkHost(item: unknown): NetworkHost | null {
+  if (typeof item !== "object" || item === null) return null;
+  const rec = item as Record<string, unknown>;
+
+  const str = (...keys: string[]): string | undefined => {
+    for (const k of keys) {
+      const v = rec[k];
+      if (typeof v === "string" && v.length > 0) return v;
+    }
+    return undefined;
+  };
+
+  const host = str("host");
+  if (!host) return null;
+
+  const count = rec.count_since ?? rec.countSince;
+
+  return {
+    host,
+    vmName: str("vm_name", "vmName"),
+    rule: str("rule"),
+    lastSeen: str("last_seen", "lastSeen"),
+    since: str("since"),
+    countSince: typeof count === "number" ? count : undefined,
+    raw: item,
+  };
+}
+
 /**
- * `docker sandbox network log` is global — it takes no sandbox argument. Verified
- * against `--help`; do not add one.
+ * Parse `network log --json`, whose real shape is a single object with two host arrays.
+ *
+ * Unparseable output is not fatal: the raw text is what reaches the agent, so a shape
+ * change degrades to "no structured hosts" rather than failing the call.
+ */
+export function parseNetworkLog(stdout: string): Omit<NetworkLog, "output"> {
+  const trimmed = stdout.trim();
+  if (!trimmed) return { allowedHosts: [], blockedHosts: [] };
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return { allowedHosts: [], blockedHosts: [] };
+  }
+
+  if (typeof parsed !== "object" || parsed === null) {
+    return { allowedHosts: [], blockedHosts: [] };
+  }
+
+  const rec = parsed as Record<string, unknown>;
+  const pick = (...keys: string[]): NetworkHost[] => {
+    for (const k of keys) {
+      if (Array.isArray(rec[k])) {
+        return (rec[k] as unknown[])
+          .map(normalizeNetworkHost)
+          .filter((h): h is NetworkHost => h !== null);
+      }
+    }
+    return [];
+  };
+
+  return {
+    allowedHosts: pick("allowed_hosts", "allowedHosts"),
+    blockedHosts: pick("blocked_hosts", "blockedHosts"),
+  };
+}
+
+/**
+ * `docker sandbox network log` is global — it takes no sandbox argument. Verified against
+ * `--help`; do not add one. The log also outlives the sandboxes it describes, so entries
+ * for removed sandboxes are expected; `vmName` distinguishes them.
  */
 export async function readNetworkLog(
   limit = 100,
   opts: RunOptions = {},
-): Promise<{ entries: unknown[]; output: string }> {
+): Promise<NetworkLog> {
   if (!Number.isInteger(limit) || limit < 1 || limit > 10_000) {
     throw new SandboxError("bad-request", "limit must be an integer between 1 and 10000");
   }
@@ -428,24 +498,5 @@ export async function readNetworkLog(
   const { stdout } = await runCli(["network", "log", "--json", "--limit", String(limit)], opts);
   const output = truncate(stdout.trim());
 
-  // Line-delimited JSON and a single JSON array are both plausible; tolerate either
-  // and fall back to raw text rather than failing the whole call.
-  const entries: unknown[] = [];
-  try {
-    const parsed = JSON.parse(output);
-    if (Array.isArray(parsed)) entries.push(...parsed);
-    else entries.push(parsed);
-  } catch {
-    for (const line of output.split("\n")) {
-      const t = line.trim();
-      if (!t) continue;
-      try {
-        entries.push(JSON.parse(t));
-      } catch {
-        // Not JSON — the raw `output` still carries it.
-      }
-    }
-  }
-
-  return { entries, output };
+  return { ...parseNetworkLog(output), output };
 }

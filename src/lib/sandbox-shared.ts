@@ -50,6 +50,32 @@ export interface SandboxSummary {
   raw: unknown;
 }
 
+/**
+ * One host entry from `docker sandbox network log --json`.
+ *
+ * Verified against the real CLI: the log is a single object holding `allowed_hosts` and
+ * `blocked_hosts` arrays — not a flat list of events. It is also **global and historical**:
+ * entries survive the removal of the sandbox that produced them, and `vm_name` is how you
+ * tell them apart.
+ */
+export interface NetworkHost {
+  host: string;
+  vmName?: string;
+  /** The policy that admitted or rejected it, e.g. `*.docker.io:443` or `<default policy>`. */
+  rule?: string;
+  lastSeen?: string;
+  since?: string;
+  countSince?: number;
+  raw: unknown;
+}
+
+export interface NetworkLog {
+  allowedHosts: NetworkHost[];
+  blockedHosts: NetworkHost[];
+  /** Raw CLI JSON, forwarded verbatim to the agent. */
+  output: string;
+}
+
 export interface ApiFailure {
   ok: false;
   error: { kind: SandboxErrorKind | "internal"; message: string; detail?: string };

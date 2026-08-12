@@ -426,3 +426,76 @@ describe("network log limit validation", () => {
     }
   });
 });
+
+describe("parseNetworkLog", () => {
+  // Captured verbatim from `docker sandbox network log --json` after making two requests
+  // from inside a sandbox. The real shape is ONE object with two host arrays — not a flat
+  // list of events, and not one entry per line.
+  const REAL_OUTPUT = JSON.stringify({
+    blocked_hosts: [],
+    allowed_hosts: [
+      {
+        host: "api.github.com:443",
+        vm_name: "netlog-test",
+        rule: "api.github.com:443",
+        last_seen: "2026-08-12T09:14:03.425016-07:00",
+        since: "2026-08-12T09:14:03.425016-07:00",
+        count_since: 1,
+      },
+      {
+        host: "registry-1.docker.io:443",
+        // Entry from a sandbox that no longer exists — the log is historical.
+        vm_name: "cpk-smoke-test",
+        rule: "*.docker.io:443",
+        last_seen: "2026-08-11T03:58:32.479587-07:00",
+        since: "2026-08-11T03:58:28.417654-07:00",
+        count_since: 24,
+      },
+    ],
+  });
+
+  it("parses the real populated output", () => {
+    const log = sandbox.parseNetworkLog(REAL_OUTPUT);
+
+    expect(log.blockedHosts).toEqual([]);
+    expect(log.allowedHosts).toHaveLength(2);
+
+    const [first] = log.allowedHosts;
+    expect(first.host).toBe("api.github.com:443");
+    expect(first.vmName).toBe("netlog-test");
+    expect(first.rule).toBe("api.github.com:443");
+    expect(first.countSince).toBe(1);
+    expect(first.raw).toMatchObject({ host: "api.github.com:443" });
+  });
+
+  it("keeps entries whose sandbox was already removed", () => {
+    // Regression guard: these must not be filtered out as stale.
+    const log = sandbox.parseNetworkLog(REAL_OUTPUT);
+    expect(log.allowedHosts.map((h) => h.vmName)).toContain("cpk-smoke-test");
+  });
+
+  it("parses the real empty output", () => {
+    const log = sandbox.parseNetworkLog('{"blocked_hosts":[],"allowed_hosts":[]}');
+    expect(log).toEqual({ allowedHosts: [], blockedHosts: [] });
+  });
+
+  it("degrades to no structured hosts rather than throwing", () => {
+    // The raw text still reaches the agent, so a shape change must not fail the call.
+    for (const bad of ["", "   ", "not json", "[]", "null", '{"something_else":[]}']) {
+      expect(sandbox.parseNetworkLog(bad), bad).toEqual({ allowedHosts: [], blockedHosts: [] });
+    }
+  });
+
+  it("drops host entries with no host field", () => {
+    const log = sandbox.parseNetworkLog('{"allowed_hosts":[{"vm_name":"x"},null,7]}');
+    expect(log.allowedHosts).toEqual([]);
+  });
+
+  it("returns structured hosts plus raw output from the CLI", async () => {
+    execFileMock.mockResolvedValue({ stdout: REAL_OUTPUT, stderr: "" });
+
+    const log = await sandbox.readNetworkLog(20);
+    expect(log.allowedHosts).toHaveLength(2);
+    expect(log.output).toBe(REAL_OUTPUT);
+  });
+});

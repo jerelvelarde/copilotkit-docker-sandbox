@@ -112,6 +112,11 @@ fails the build.
   `{"sandboxes":[]}` when none do. The parser accepts either (plus a bare array) and
   throws on anything else, so a schema change fails loudly instead of looking like an
   empty list. Both real payloads are pinned as test fixtures.
+- `network log --json` is **one object with `allowed_hosts` / `blocked_hosts` arrays**, not
+  a flat event list. Each host carries the `rule` that admitted it (`*.docker.io:443`,
+  `<default policy>`), so it doubles as a view of the effective network policy. The log is
+  global *and historical*: entries outlive the sandbox that produced them, and `vm_name` is
+  how you attribute them.
 - Unknown item fields are preserved on `raw`, which also reaches the agent, so it can
   reason about fields this code doesn't model.
 - After `stop` succeeds, `ls --json` may still report `status: "running"` — the CLI's
