@@ -1,36 +1,133 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Docker Sandboxes Controller
 
-## Getting Started
+A CopilotKit agent that operates [Docker Sandboxes](https://www.docker.com/products/docker-sandboxes/)
+— isolated microVMs for AI coding agents — from natural language.
 
-First, run the development server:
+Ask it to list, create, inspect, exec into, stop, or remove sandboxes. Destructive
+operations require you to click an approval card.
+
+## Setup
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+pnpm install
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Add your key to `.env.local`:
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+```bash
+ANTHROPIC_API_KEY=sk-ant-...
+```
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+Then:
 
-## Learn More
+```bash
+pnpm dev
+```
 
-To learn more about Next.js, take a look at the following resources:
+### Requirements
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+- Docker Desktop with the `docker sandbox` CLI plugin (`brew install docker/tap/sbx`)
+- The `sandboxd` daemon starts automatically on first use
+- The **Docker daemon itself is not required** — only `docker sandbox save` needs it,
+  and this app does not expose that command
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+## This runs on localhost only
 
-## Deploy on Vercel
+Docker Sandboxes has no HTTP API or SDK. Every operation shells out to the local
+`docker sandbox` CLI, so the Next.js server must run on the same machine as `sandboxd`.
+**Deploying this to Vercel or a container will not work** — the server would land
+somewhere without the CLI binary or the daemon socket.
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+## Configuration
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+| Variable | Default | Purpose |
+|---|---|---|
+| `ANTHROPIC_API_KEY` | — | Required. Used server-side by the CopilotKit runtime. |
+| `SANDBOX_COPILOT_MODEL` | `claude-opus-5` | Any model id `@ai-sdk/anthropic` accepts. |
+| `SANDBOX_WORKSPACE_ROOT` | `~/Projects` | Only directories under this root may be mounted. |
+| `SANDBOX_DOCKER_BIN` | `docker` | Full path to the binary if it is not on `PATH`. |
+
+## Safety boundaries
+
+Two things constrain what the agent can do, and both are structural rather than
+prompt-based:
+
+**Workspace allowlist.** `createSandbox` mounts a host directory into a VM. Requested
+paths are resolved with `fs.realpath` — on both the request and the root — before being
+compared, so `../` traversal and symlink escapes both collapse before the check. Without
+this the agent could mount `~/.ssh` into a sandbox.
+
+**Destructive operations need a click.** `stopSandbox` and `removeSandbox` are
+`useHumanInTheLoop` tools. Such a tool has *no handler*: the only code path that reaches
+the CLI is the button inside its approval card. The agent can request the action but
+cannot perform it, so the gate holds even when the model doesn't think to ask first.
+
+Arbitrary shell **inside** a sandbox is intentionally allowed — that's what the microVM
+boundary is for. On the host side, every CLI call uses `execFile` with an argv array and
+no shell, so nothing the agent produces is parsed by a host shell.
+
+## Architecture
+
+```
+src/app/page.tsx                  shell
+ └─ components/SandboxWorkbench   "use client" — tool + HITL registration, live context
+      ▼  lib/api-client.ts        typed fetch, AbortSignal-aware
+src/app/api/sandboxes/**          route handlers — zod validation, uniform envelope
+src/app/api/copilotkit/[[...slug]]  CopilotRuntime (BuiltInAgent, AI SDK factory)
+      ▼
+src/lib/sandbox.ts                the only module that spawns `docker sandbox`
+src/lib/sandbox-shared.ts         types/constants safe to import from the browser
+```
+
+`sandbox-shared.ts` exists because `sandbox.ts` imports `node:child_process`. A client
+component importing a *value* from `sandbox.ts` pulls that into the browser bundle and
+fails the build.
+
+## Notes on the CLI
+
+- `docker sandbox network log` is **global** — it takes no sandbox argument.
+- `docker sandbox run` attaches a TTY for an interactive agent session. It is not
+  exposed here; it doesn't map onto a request/response web app. Use a terminal.
+- `ls --json` uses **two different envelope keys**: `{"vms":[…]}` when sandboxes exist,
+  `{"sandboxes":[]}` when none do. The parser accepts either (plus a bare array) and
+  throws on anything else, so a schema change fails loudly instead of looking like an
+  empty list. Both real payloads are pinned as test fixtures.
+- Unknown item fields are preserved on `raw`, which also reaches the agent, so it can
+  reason about fields this code doesn't model.
+- After `stop` succeeds, `ls --json` may still report `status: "running"` — the CLI's
+  status field appears to lag.
+
+## Development
+
+```bash
+pnpm test        # vitest — CLI adapter + message-history repair
+pnpm typecheck
+pnpm lint
+pnpm build
+```
+
+### Scripts
+
+| Script | Purpose |
+|---|---|
+| `scripts/record-demo.mjs <baseUrl> [outDir]` | Drives the whole flow through the chat UI with Playwright and records video + stills. Needs a real `ANTHROPIC_API_KEY`. |
+| `scripts/probe-tool-turn.mjs <baseUrl>` | Two-turn probe of a frontend-tool round trip. Useful for isolating whether a broken turn is the server's conversion or the client's history. |
+
+The design notes, including the CLI quirks and failure modes found while building this, are
+in [`docs/superpowers/specs/`](docs/superpowers/specs/).
+
+### Interrupted runs
+
+Submitting a new message while a run is in flight drops the pending tool result, leaving an
+assistant tool call with no matching result. Anthropic then rejects that history — and
+every later turn in the thread — with `AI_MissingToolResultsError`, so the copilot goes
+permanently quiet while the tools keep working. `src/lib/message-history.ts` strips
+unresolved calls before conversion so a thread stays recoverable.
+
+## License
+
+No license file yet — add one before treating this as reusable by others.
+
+`zod` is pinned to v3 and `ai` to v6 to match `@copilotkit/runtime`'s own dependencies.
+Mismatched majors produce two `ai` instances whose `ToolSet` types are incompatible, and
+`convertToolsToVercelAITools` then fails to typecheck against `streamText`.
