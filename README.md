@@ -6,6 +6,26 @@ A CopilotKit agent that operates [Docker Sandboxes](https://www.docker.com/produ
 Ask it to list, create, inspect, exec into, stop, or remove sandboxes. Destructive
 operations require you to click an approval card.
 
+## Demo
+
+Unedited 64-second run against a real microVM, shown here at 2× speed
+([full-speed MP4](docs/media/demo.mp4)):
+
+![The agent creates a sandbox, runs a command inside the microVM, and is blocked by an approval card before deleting it](docs/media/demo.gif)
+
+| Beat | What happens |
+|---|---|
+| 1 | "Create a shell sandbox named `demo-box` mounting `~/Projects/sbx-demo`" → the agent calls `createSandbox`, the tool card shows the real CLI output, and the dashboard card turns green. |
+| 2 | `uname -sr && whoami && cat data.txt` → `Linux 6.12.67-linuxkit` / `agent` / `secret-value-42`. The linuxkit kernel is the proof it ran inside the VM, not on the host; `secret-value-42` is the proof the host directory is really mounted. |
+| 3 | "Remove the `demo-box` sandbox" → the agent is **blocked** by a confirmation card. The click is the only code path to the delete. |
+
+![Approval card gating the removal, with the microVM command output beside it](docs/media/approval-card.png)
+
+The agent can *request* a deletion but cannot perform one: `stopSandbox` and
+`removeSandbox` are `useHumanInTheLoop` tools with no handler, so the card's button is the
+only route to the endpoint. Regenerate the recording with
+[`scripts/record-demo.mjs`](scripts/record-demo.mjs).
+
 ## Setup
 
 ```bash
