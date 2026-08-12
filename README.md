@@ -32,7 +32,7 @@ only route to the endpoint. Regenerate the recording with
 pnpm install
 ```
 
-Add your key to `.env.local`:
+Add a key for whichever provider you want to drive it, in `.env.local`:
 
 ```bash
 ANTHROPIC_API_KEY=sk-ant-...
@@ -62,10 +62,34 @@ somewhere without the CLI binary or the daemon socket.
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `ANTHROPIC_API_KEY` | — | Required. Used server-side by the CopilotKit runtime. |
-| `SANDBOX_COPILOT_MODEL` | `claude-opus-5` | Any model id `@ai-sdk/anthropic` accepts. |
+| `ANTHROPIC_API_KEY` | — | Required when the model is an Anthropic one. Server-side only. |
+| `XAI_API_KEY` | — | Required when the model is an xAI one. Server-side only. |
+| `SANDBOX_COPILOT_MODEL` | `anthropic/claude-opus-5` | `provider/model`. See Models below. |
 | `SANDBOX_WORKSPACE_ROOT` | `~/Projects` | Only directories under this root may be mounted. |
 | `SANDBOX_DOCKER_BIN` | `docker` | Full path to the binary if it is not on `PATH`. |
+
+## Models
+
+`SANDBOX_COPILOT_MODEL` takes a `provider/model` spec. A bare id is assumed to be
+Anthropic, so older configs keep working.
+
+```bash
+SANDBOX_COPILOT_MODEL=anthropic/claude-opus-5   # default
+SANDBOX_COPILOT_MODEL=xai/grok-4.6
+```
+
+Only the selected provider's key is needed. If it's missing, the first message fails with
+a message naming the exact variable rather than an opaque `401`. The active model is shown
+as a badge in the header, which is what makes side-by-side provider comparisons legible.
+
+Valid ids come from the installed AI SDK provider package, not from this repo — check
+`node_modules/@ai-sdk/<provider>/dist/*.d.ts` for the declared union. At the pinned
+versions that includes `grok-4.6`, `grok-4.5`, and `grok-4.3` for xAI. Note that xAI's
+public docs lag the SDK: `grok-4.6` shipped 2026-08-07 but is not yet in their published
+model catalogue, so treat the SDK's list as the source of truth.
+
+Adding a provider is one entry in `MODEL_PROVIDERS` in [`src/lib/model.ts`](src/lib/model.ts)
+plus its `@ai-sdk/*` package.
 
 ## Safety boundaries
 

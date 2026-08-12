@@ -15,14 +15,14 @@ import { z } from "zod";
 import { ConfirmCard } from "@/components/ConfirmCard";
 import { SandboxDashboard } from "@/components/SandboxDashboard";
 import { TerminalPane, type ExecEntry } from "@/components/TerminalPane";
-import { CodeBlock, Spinner, ToolCard } from "@/components/ui";
+import { Badge, CodeBlock, Spinner, ToolCard } from "@/components/ui";
 import { useSandboxes } from "@/hooks/use-sandboxes";
 import * as api from "@/lib/api-client";
 import { SANDBOX_AGENTS } from "@/lib/sandbox-shared";
 
 const MAX_EXEC_ENTRIES = 50;
 
-export function SandboxWorkbench() {
+export function SandboxWorkbench({ modelLabel }: { modelLabel: string }) {
   const state = useSandboxes();
   const { sandboxes, workspaceRoot, refresh } = state;
 
@@ -293,9 +293,13 @@ export function SandboxWorkbench() {
     <>
       <main className="mx-auto flex w-full max-w-6xl flex-col gap-6 p-6">
         <header>
-          <h1 className="text-lg font-semibold text-neutral-900 dark:text-neutral-100">
-            Docker Sandboxes Controller
-          </h1>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <h1 className="text-lg font-semibold text-neutral-900 dark:text-neutral-100">
+              Docker Sandboxes Controller
+            </h1>
+            {/* Which model is driving matters when comparing providers side by side. */}
+            <Badge tone="neutral">{modelLabel}</Badge>
+          </div>
           <p className="mt-1 text-sm text-neutral-500 dark:text-neutral-400">
             A CopilotKit agent driving the local <code className="font-mono">docker sandbox</code>{" "}
             CLI. {agent.isRunning ? "Working…" : "Idle."}

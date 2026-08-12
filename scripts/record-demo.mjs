@@ -62,8 +62,6 @@ async function main() {
     console.log(`  ▸ still: ${label}`);
   };
 
-  const header = page.locator("main header p");
-
   /**
    * Wait for the agent to go idle.
    *

@@ -15,15 +15,15 @@ import {
   convertToolsToVercelAITools,
   createCopilotRuntimeHandler,
 } from "@copilotkit/runtime/v2";
-import { anthropic } from "@ai-sdk/anthropic";
 import { stepCountIs, streamText } from "ai";
 
 import { repairToolCallPairs } from "@/lib/message-history";
+import { DEFAULT_MODEL_SPEC, resolveModel } from "@/lib/model";
 import { SANDBOX_AGENTS } from "@/lib/sandbox";
 
 export const runtime = "nodejs";
 
-const MODEL = process.env.SANDBOX_COPILOT_MODEL ?? "claude-opus-5";
+const MODEL_SPEC = process.env.SANDBOX_COPILOT_MODEL ?? DEFAULT_MODEL_SPEC;
 
 /** Steps in one turn. Enough for list → reason → act → report without looping forever. */
 const MAX_STEPS = 8;
@@ -70,8 +70,12 @@ const handler = createCopilotRuntimeHandler({
             );
           }
 
+          // Resolved per request so a missing credential surfaces as a run error naming
+          // the env var, instead of crashing the route at module load.
+          const { model } = resolveModel(MODEL_SPEC);
+
           return streamText({
-            model: anthropic(MODEL),
+            model,
             system: SYSTEM_PROMPT,
             messages: convertMessagesToVercelAISDKMessages(repaired.messages),
             tools: convertToolsToVercelAITools(input.tools),
