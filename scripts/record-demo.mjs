@@ -53,6 +53,8 @@ async function main() {
 
   let step = 0;
   const still = async (label) => {
+    // Overlays can re-mount on navigation or lazily; clear before each frame.
+    await stripOverlays();
     step += 1;
     const file = path.join(OUT_DIR, "stills", `${String(step).padStart(2, "0")}-${label}.png`);
     await page.screenshot({ path: file });
@@ -75,25 +77,36 @@ async function main() {
    * handler, well before the turn finishes. The header's Working/Idle text mirrors
    * `agent.isRunning`, which is the real one.
    */
-  const waitForIdle = async (timeout = TURN_TIMEOUT) => {
-    // Let the run start so we don't observe the pre-submit idle state.
-    await page.waitForFunction(
-      () => document.querySelector("main header p")?.textContent?.includes("Working"),
-      undefined,
-      { timeout: 30_000 },
-    ).catch(() => console.log("  (note: never observed 'Working' — turn may have been fast)"));
-
-    await page.waitForFunction(
-      () => document.querySelector("main header p")?.textContent?.includes("Idle"),
-      undefined,
-      { timeout },
+  const isIdle = () =>
+    page.evaluate(() =>
+      /Idle/.test(document.querySelector("main header p")?.textContent ?? ""),
     );
-    await expect_(header, "Idle");
-  };
 
-  const expect_ = async (locator, needle) => {
-    const text = await locator.textContent();
-    if (!text?.includes(needle)) throw new Error(`expected "${needle}" in "${text}"`);
+  const waitForIdle = async (timeout = TURN_TIMEOUT) => {
+    const deadline = Date.now() + timeout;
+
+    // Let the run start so we don't observe the pre-submit idle state.
+    await page
+      .waitForFunction(
+        () => document.querySelector("main header p")?.textContent?.includes("Working"),
+        undefined,
+        { timeout: 30_000 },
+      )
+      .catch(() => console.log("  (note: never observed 'Working' — turn may have been fast)"));
+
+    // `isRunning` flickers false in the gap between a tool result and the follow-up step,
+    // so a single idle reading is not the end of the turn. Require it to hold.
+    while (Date.now() < deadline) {
+      await page.waitForFunction(
+        () => document.querySelector("main header p")?.textContent?.includes("Idle"),
+        undefined,
+        { timeout: Math.max(1000, deadline - Date.now()) },
+      );
+      await settle(1500);
+      if (await isIdle()) return;
+    }
+
+    throw new Error("agent never settled into a stable idle state");
   };
 
   /**
@@ -104,22 +117,37 @@ async function main() {
    */
   const sendButton = aside.locator('[data-testid="copilot-send-button"]');
 
-  const ask = async (text) => {
-    await input.click();
-    await input.fill(text);
-    await sendButton.click();
+  const composerIsEmpty = () =>
+    page.evaluate(
+      () => (document.querySelector("aside.copilotKitSidebar textarea")?.value ?? "") === "",
+    );
 
-    // The composer clears on submit. If it did not, the click did not send — fail here
-    // rather than blaming the model for a turn that never started.
-    await page
-      .waitForFunction(
-        () => (document.querySelector("aside.copilotKitSidebar textarea")?.value ?? "") === "",
-        undefined,
-        { timeout: 10_000 },
-      )
-      .catch(() => {
-        throw new Error("send did not clear the composer — the message was never submitted");
-      });
+  const ask = async (text, { attempts = 3 } = {}) => {
+    for (let attempt = 1; attempt <= attempts; attempt += 1) {
+      await input.click();
+      if (!(await composerIsEmpty())) await input.fill("");
+      await input.fill(text);
+      await sendButton.click();
+
+      // The composer clears on submit. CopilotKit drops submits that land in the gap
+      // between run steps, so a click that leaves the text in place means the message was
+      // silently discarded — retry rather than waiting on a turn that never started.
+      const cleared = await page
+        .waitForFunction(
+          () => (document.querySelector("aside.copilotKitSidebar textarea")?.value ?? "") === "",
+          undefined,
+          { timeout: 8000 },
+        )
+        .then(() => true)
+        .catch(() => false);
+
+      if (cleared) return;
+
+      console.log(`  ⚠ submit was dropped (attempt ${attempt}/${attempts}) — retrying`);
+      await settle(2500);
+    }
+
+    throw new Error(`send never cleared the composer after ${attempts} attempts`);
   };
 
   /** CopilotKit surfaces provider failures (429/529/network) in a dismissible banner. */
@@ -135,20 +163,22 @@ async function main() {
    * (529) under load; the app reports it in a banner rather than hanging, so retry the
    * turn instead of failing the recording.
    */
+  /**
+   * `successLocator` is REQUIRED and must be the turn's actual observable result.
+   *
+   * Do not substitute "the agent went idle" for it. `agent.isRunning` is false in the gap
+   * between submitting and the run starting, so an idle check passes instantly and the
+   * turn appears complete before the model has done anything — which then surfaces much
+   * later as a mystifying timeout on whatever you assert next.
+   */
   const turn = async (text, successLocator, { attempts = 3 } = {}) => {
     console.log(`\n→ asking: ${text}`);
     for (let attempt = 1; attempt <= attempts; attempt += 1) {
       await ask(attempt === 1 ? text : `${text} (retry ${attempt})`);
 
-      // With no locator, "the agent went idle" is the outcome. A turn may contain several
-      // tool calls — the model often explores before doing the asked-for thing — so any
-      // single intermediate artifact is the wrong thing to wait on.
-      const success = successLocator
-        ? successLocator.waitFor({ state: "visible", timeout: TURN_TIMEOUT })
-        : waitForIdle(TURN_TIMEOUT);
-
       const outcome = await Promise.race([
-        success
+        successLocator
+          .waitFor({ state: "visible", timeout: TURN_TIMEOUT })
           .then(() => "ok")
           .catch(() => "timeout"),
         errorBanner
@@ -175,13 +205,34 @@ async function main() {
   const settle = (ms) => page.waitForTimeout(ms);
 
   console.log(`Recording against ${BASE_URL}`);
+
+  // Pre-flight: a leftover sandbox from an aborted run would make beat 1 fail with
+  // "sandbox already exists". Delete it directly rather than asking the agent to.
+  const preflight = await fetch(`${BASE_URL}/api/sandboxes/${SANDBOX_NAME}`, {
+    method: "DELETE",
+  }).catch(() => null);
+  if (preflight?.ok) console.log(`  (pre-flight: removed a leftover ${SANDBOX_NAME})`);
+
   await page.goto(BASE_URL, { waitUntil: "networkidle" });
 
-  // Dismiss the Next.js dev overlay / toasts if present so they don't cover the UI.
-  await page
-    .locator("nextjs-portal")
-    .evaluateAll((els) => els.forEach((el) => el.remove()))
-    .catch(() => {});
+  /**
+   * Strip dev-only overlays that would sit on top of the UI.
+   *
+   * The app sets `enableInspector={false}`, so `<cpk-web-inspector>` should not exist —
+   * but it is removed here anyway, defensively: it renders CopilotKit product
+   * announcements in a shadow root, so a future version turning it back on would silently
+   * paste marketing over every recording. Same for Next's dev overlay.
+   */
+  const stripOverlays = async () => {
+    await page
+      .evaluate(() => {
+        for (const tag of ["cpk-web-inspector", "nextjs-portal"]) {
+          document.querySelectorAll(tag).forEach((el) => el.remove());
+        }
+      })
+      .catch(() => {});
+  };
+  await stripOverlays();
 
   await page.getByText("Docker Sandboxes Controller").waitFor({ timeout: 30_000 });
   await settle(1200);
@@ -189,12 +240,24 @@ async function main() {
 
   try {
     // ---- Beat 1: create a sandbox -----------------------------------------------
-    // The dashboard card is the proof, not the chat text.
+    // Gate on the tool card printing the CLI's own "Created sandbox" output, which only
+    // renders at status === "complete".
+    //
+    // Do NOT gate on the dashboard card here: it appears the moment the poller sees the
+    // new VM, which is *inside* the still-running tool handler. Advancing there submits
+    // the next message mid-run, drops the pending tool result, and makes the model
+    // re-issue createSandbox — which then fails with "sandbox already exists".
     await turn(
       `Create a shell sandbox named ${SANDBOX_NAME} mounting ${WORKSPACE}. ` +
         `Tell me when it is running.`,
-      page.locator("main").getByText(SANDBOX_NAME, { exact: false }).first(),
+      page.getByText(/Created sandbox/i).first(),
     );
+    console.log("  ✓ createSandbox completed");
+    await page
+      .locator("main")
+      .getByText(SANDBOX_NAME, { exact: false })
+      .first()
+      .waitFor({ timeout: TURN_TIMEOUT });
     await page.locator("main").getByText("running").first().waitFor({ timeout: TURN_TIMEOUT });
     console.log("  ✓ sandbox visible on dashboard");
     await waitForIdle();
@@ -205,15 +268,17 @@ async function main() {
     // ---- Beat 2: exec inside the microVM ----------------------------------------
     // Spell the command out. Left open-ended, the model reconnoiters first (`pwd && ls`),
     // which is reasonable behaviour but makes the beat longer and less legible.
+    //
+    // The success condition is the kernel string itself: `linuxkit` can only appear if the
+    // command really ran inside the VM rather than on the host.
     await turn(
       `In ${SANDBOX_NAME}, run exactly this one command and show me the output: ` +
         `uname -sr && whoami && cat ${WORKSPACE}/data.txt`,
+      page.getByText("linuxkit", { exact: false }).first(),
     );
-    console.log("  ✓ turn complete (agent idle)");
-
-    // linuxkit only appears if we really executed inside the VM.
-    await page.getByText("linuxkit", { exact: false }).first().waitFor({ timeout: 30_000 });
     console.log("  ✓ exec output present (kernel string proves microVM)");
+    await waitForIdle();
+    console.log("  ✓ turn complete (agent idle)");
     await settle(2500);
     await still("exec-output");
 

@@ -17,6 +17,12 @@ export function Providers({ children }: { children: React.ReactNode }) {
       // transport here — every request went to POST /api/copilotkit and 404'd with
       // "Runtime info request failed with status 404". Pin it rather than detect it.
       useSingleEndpoint={false}
+      // `enableInspector` defaults to ON for any localhost origin (it resolves through
+      // `isLocalhost()` when the prop is undefined). Since this app only ever runs on
+      // localhost, the default mounts the AG-UI inspector plus its product-announcement
+      // toast on top of the dashboard — in every screenshot and screen recording.
+      // Flip to `true` when you actually want to inspect AG-UI events.
+      enableInspector={false}
       // Without onError a bad runtime URL or missing API key leaves the chat stuck on
       // "connecting…" with no visible cause.
       onError={({ type, error, context }) => {

@@ -8,7 +8,7 @@ operations require you to click an approval card.
 
 ## Demo
 
-Unedited 64-second run against a real microVM, shown here at 2× speed
+Unedited 57-second run against a real microVM, shown here at 2× speed
 ([full-speed MP4](docs/media/demo.mp4)):
 
 ![The agent creates a sandbox, runs a command inside the microVM, and is blocked by an approval card before deleting it](docs/media/demo.gif)
