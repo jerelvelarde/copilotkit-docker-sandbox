@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 
-import { Badge, Button, CodeBlock } from "@/components/ui";
+import { Badge, Button, CodeBlock, Dot } from "@/components/ui";
 
 type Status = "inProgress" | "executing" | "complete";
 
@@ -68,33 +68,38 @@ export function ConfirmCard({
   }
 
   return (
-    <div className="my-2 rounded-lg border border-amber-300 bg-amber-50 p-3 dark:border-amber-800 dark:bg-amber-950/40">
-      <div className="mb-2 flex items-center gap-2">
-        <Badge tone="amber">confirmation required</Badge>
+    <div className="my-2 overflow-hidden rounded-lg border border-caution/40 bg-surface">
+      <div className="flex items-center gap-2 border-b border-caution/30 bg-caution-soft px-3 py-2">
+        <Dot tone="caution" />
+        <span className="text-xs font-semibold tracking-tight text-caution">
+          Authorisation required
+        </span>
       </div>
 
-      <p className="text-sm font-medium text-neutral-900 dark:text-neutral-100">{title}</p>
-      <p className="mt-1 text-xs text-neutral-600 dark:text-neutral-400">{description}</p>
+      <div className="p-3">
+        <p className="text-sm font-medium text-ink">{title}</p>
+        <p className="mt-1 text-xs text-ink-muted">{description}</p>
 
-      {outcome ? (
-        <div className="mt-3">
-          <Badge tone={outcome.ok ? "green" : "neutral"}>
-            {outcome.ok ? "completed" : "not run"}
-          </Badge>
-          <CodeBlock className="mt-2 max-h-40">{outcome.text}</CodeBlock>
-        </div>
-      ) : status !== "executing" || !respond ? (
-        <p className="mt-3 text-xs text-neutral-500 dark:text-neutral-400">Preparing request…</p>
-      ) : (
-        <div className="mt-3 flex gap-2">
-          <Button variant="danger" disabled={phase === "working"} onClick={() => void confirm()}>
-            {phase === "working" ? "Working…" : confirmLabel}
-          </Button>
-          <Button variant="ghost" disabled={phase === "working"} onClick={deny}>
-            Cancel
-          </Button>
-        </div>
-      )}
+        {outcome ? (
+          <div className="mt-3 space-y-2">
+            <Badge tone={outcome.ok ? "positive" : "neutral"}>
+              {outcome.ok ? "authorised · completed" : "declined · no change"}
+            </Badge>
+            <CodeBlock className="max-h-32">{outcome.text}</CodeBlock>
+          </div>
+        ) : status !== "executing" || !respond ? (
+          <p className="mt-3 text-xs text-ink-subtle">Preparing request…</p>
+        ) : (
+          <div className="mt-3 flex gap-2">
+            <Button variant="danger" disabled={phase === "working"} onClick={() => void confirm()}>
+              {phase === "working" ? "Working…" : confirmLabel}
+            </Button>
+            <Button variant="ghost" disabled={phase === "working"} onClick={deny}>
+              Decline
+            </Button>
+          </div>
+        )}
+      </div>
     </div>
   );
 }

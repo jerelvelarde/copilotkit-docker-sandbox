@@ -1,26 +1,76 @@
 @import "tailwindcss";
 
+/**
+ * Back-office console palette.
+ *
+ * Single light theme on purpose. This is a controller for a bookkeeping workflow, where
+ * the convention is a paper-white ledger surface, hairline rules, and colour reserved for
+ * meaning rather than decoration — green cleared, red variance, amber needs a signature.
+ * A second theme would also make recordings non-deterministic, since headless Chromium
+ * picks the scheme from the host.
+ */
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  color-scheme: light;
+
+  --surface: #ffffff;
+  --surface-sunken: #f4f6f8;
+  --surface-inset: #fbfcfd;
+
+  --border: #e3e7ec;
+  --border-strong: #ccd3dc;
+
+  --ink: #101418;
+  --ink-muted: #59626f;
+  --ink-subtle: #8b95a3;
+
+  /* Deep slate-teal: present enough to anchor the header, quiet enough that the
+     semantic colours below still read as the only signal on the page. */
+  --accent: #10424f;
+  --accent-soft: #e6eff2;
+
+  --positive: #0f6b3c;
+  --positive-soft: #e7f4ec;
+  --negative: #a52218;
+  --negative-soft: #fceceb;
+  --caution: #8a5300;
+  --caution-soft: #fdf3e3;
 }
 
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
+  --color-surface: var(--surface);
+  --color-surface-sunken: var(--surface-sunken);
+  --color-surface-inset: var(--surface-inset);
+  --color-border-hair: var(--border);
+  --color-border-strong: var(--border-strong);
+  --color-ink: var(--ink);
+  --color-ink-muted: var(--ink-muted);
+  --color-ink-subtle: var(--ink-subtle);
+  --color-accent: var(--accent);
+  --color-accent-soft: var(--accent-soft);
+  --color-positive: var(--positive);
+  --color-positive-soft: var(--positive-soft);
+  --color-negative: var(--negative);
+  --color-negative-soft: var(--negative-soft);
+  --color-caution: var(--caution);
+  --color-caution-soft: var(--caution-soft);
   --font-sans: var(--font-geist-sans);
   --font-mono: var(--font-geist-mono);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+body {
+  background: var(--surface-sunken);
+  color: var(--ink);
+  font-family: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
 }
 
-body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+/* Figures are read in columns here — amounts must line up down a table. */
+.tnum {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+}
+
+/* The chat is part of this console, not a widget dropped on top of it. */
+aside.copilotKitSidebar {
+  border-left: 1px solid var(--border);
+  background: var(--surface);
 }

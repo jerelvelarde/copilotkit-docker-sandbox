@@ -12,15 +12,22 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { z } from "zod";
 
+import { CommandCard } from "@/components/chat/CommandCard";
+import { EnvironmentCard } from "@/components/chat/EnvironmentCard";
+import { NetworkLogCard, type NetworkLogView } from "@/components/chat/NetworkLogCard";
+import { PolicyCard } from "@/components/chat/PolicyCard";
 import { ConfirmCard } from "@/components/ConfirmCard";
 import { SandboxDashboard } from "@/components/SandboxDashboard";
 import { TerminalPane, type ExecEntry } from "@/components/TerminalPane";
-import { Badge, CodeBlock, Spinner, ToolCard } from "@/components/ui";
+import { Badge, Dot, Spinner, ToolCard } from "@/components/ui";
 import { useSandboxes } from "@/hooks/use-sandboxes";
 import * as api from "@/lib/api-client";
 import { SANDBOX_AGENTS } from "@/lib/sandbox-shared";
 
 const MAX_EXEC_ENTRIES = 50;
+
+/** The chat column. The sidebar subtracts this from the page width itself. */
+const CHAT_WIDTH = 440;
 
 export function SandboxWorkbench({ modelLabel }: { modelLabel: string }) {
   const state = useSandboxes();
@@ -61,23 +68,21 @@ export function SandboxWorkbench({ modelLabel }: { modelLabel: string }) {
     {
       name: "listSandboxes",
       description:
-        "Re-read the sandbox list from the host. Live state is already in your context — " +
-        "only call this to force a refresh after a change.",
+        "Re-read the environment list from the host. Live state is already in your " +
+        "context — only call this to force a refresh after a change.",
       parameters: z.object({}),
       handler: async () => {
         await refresh();
         return sandboxes.length === 0
-          ? "No sandboxes exist on this host."
-          : `${sandboxes.length} sandbox(es): ${sandboxes.map((s) => s.name).join(", ")}`;
+          ? "No environments exist on this host."
+          : `${sandboxes.length} environment(s): ${sandboxes.map((s) => s.name).join(", ")}`;
       },
       render: ({ status }) => (
-        <ToolCard label="listSandboxes" tone="blue">
+        <ToolCard label="Environment list" tone={status === "complete" ? "positive" : "accent"}>
           {status === "complete" ? (
-            <span className="text-xs text-neutral-600 dark:text-neutral-400">
-              Sandbox list refreshed.
-            </span>
+            <span className="text-xs text-ink-muted">List refreshed.</span>
           ) : (
-            <Spinner label="reading sandbox list" />
+            <Spinner label="reading environments" />
           )}
         </ToolCard>
       ),
@@ -88,23 +93,30 @@ export function SandboxWorkbench({ modelLabel }: { modelLabel: string }) {
   useFrontendTool({
     name: "readNetworkLog",
     description:
-      "Read the sandbox network log. This log is global across all sandboxes — the CLI " +
-      "has no per-sandbox variant.",
+      "Read the egress log: which hosts sandboxes tried to reach, and whether the proxy " +
+      "permitted or refused each one. Pass `sandbox` to narrow it to one environment.",
     parameters: z.object({
+      sandbox: z.string().optional().describe("Only report hosts attributed to this environment"),
       limit: z.number().int().min(1).max(1000).optional().describe("Max entries, default 100"),
     }),
-    handler: async ({ limit }, { signal }) => {
-      const result = await api.fetchNetworkLog(limit ?? 100, signal);
-      return result.output || "(network log is empty)";
+    handler: async ({ sandbox, limit }, { signal }): Promise<NetworkLogView> => {
+      const log = await api.fetchNetworkLog(limit ?? 100, signal);
+
+      // The CLI's log is global — there is no per-sandbox variant — so narrowing is done
+      // here, over `vm_name`, which is the field the CLI provides for exactly this.
+      const toRows = (hosts: typeof log.allowedHosts) =>
+        hosts
+          .filter((h) => !sandbox || h.vmName === sandbox)
+          .map((h) => ({ host: h.host, rule: h.rule, sandbox: h.vmName, hits: h.countSince }));
+
+      return {
+        scope: sandbox ?? "all environments",
+        allowed: toRows(log.allowedHosts),
+        blocked: toRows(log.blockedHosts),
+      };
     },
     render: ({ status, result }) => (
-      <ToolCard label="readNetworkLog" tone="blue">
-        {status === "complete" ? (
-          <CodeBlock className="max-h-56">{String(result ?? "")}</CodeBlock>
-        ) : (
-          <Spinner label="reading network log" />
-        )}
-      </ToolCard>
+      <NetworkLogCard status={status} result={result} />
     ),
   });
 
@@ -116,16 +128,16 @@ export function SandboxWorkbench({ modelLabel }: { modelLabel: string }) {
     {
       name: "createSandbox",
       description:
-        "Create a sandbox for an agent, mounting a host directory into the microVM. " +
-        "The directory must live under the workspace root shown in your context. " +
+        "Provision an isolated microVM for an engagement, mounting a host directory into " +
+        "it. The directory must live under the workspace root shown in your context. " +
         "This can take minutes on first use because a template image is pulled.",
       parameters: z.object({
-        agent: z.enum(SANDBOX_AGENTS).describe("Which agent the sandbox is for"),
+        agent: z.enum(SANDBOX_AGENTS).describe("Which agent the environment is for"),
         workspace: z.string().describe("Absolute host path to mount; must be under the root"),
         name: z
           .string()
           .optional()
-          .describe("Optional sandbox name; defaults to <agent>-<workdir>"),
+          .describe("Optional environment name; defaults to <agent>-<workdir>"),
         extraWorkspaces: z
           .array(z.string())
           .optional()
@@ -137,37 +149,47 @@ export function SandboxWorkbench({ modelLabel }: { modelLabel: string }) {
         return `Created sandbox${result.name ? ` "${result.name}"` : ""}.\n${result.output}`;
       },
       render: ({ status, args, result }) => (
-        <ToolCard label="createSandbox" tone={status === "complete" ? "green" : "blue"}>
-          <div className="mb-2 text-xs text-neutral-600 dark:text-neutral-400">
-            <code className="font-mono">{args?.agent ?? "…"}</code>
-            {args?.workspace && (
-              <>
-                {" · "}
-                <code className="font-mono break-all">{args.workspace}</code>
-              </>
-            )}
-          </div>
-          {status === "complete" ? (
-            <CodeBlock className="max-h-40">{String(result ?? "")}</CodeBlock>
-          ) : (
-            <Spinner label="creating sandbox (pulling image if needed)" />
-          )}
-        </ToolCard>
+        <EnvironmentCard
+          status={status}
+          name={args?.name}
+          agent={args?.agent}
+          workspace={args?.workspace}
+          output={status === "complete" ? String(result ?? "") : undefined}
+        />
       ),
     },
     [refresh],
   );
 
+  useFrontendTool({
+    name: "setNetworkPolicy",
+    description:
+      "Set the egress policy for one environment. `deny` makes outbound traffic " +
+      "deny-by-default, so nothing leaves the microVM except hosts named in allowHosts. " +
+      "Use this before running third-party code against client data.",
+    parameters: z.object({
+      sandbox: z.string().describe("Environment name"),
+      policy: z.enum(["allow", "deny"]).optional().describe("Default egress policy"),
+      allowHosts: z.array(z.string()).optional().describe("Destinations to permit"),
+      blockHosts: z.array(z.string()).optional().describe("Destinations to refuse"),
+    }),
+    handler: async ({ sandbox, ...policy }, { signal }) =>
+      api.setNetworkPolicy(sandbox, policy, signal),
+    render: ({ status, result }) => (
+      <PolicyCard status={status} result={result} />
+    ),
+  });
+
   useFrontendTool(
     {
       name: "execInSandbox",
       description:
-        "Run a shell command inside a sandbox and return its output. The command runs " +
-        "under `sh -lc` inside the microVM. Prefer one composed command over many calls.",
+        "Run a shell command inside an environment and return its output. The command " +
+        "runs under `sh -lc` inside the microVM. Prefer one composed command over many calls.",
       parameters: z.object({
-        sandbox: z.string().describe("Sandbox name"),
-        command: z.string().describe("Shell command to run inside the sandbox"),
-        workdir: z.string().optional().describe("Working directory inside the sandbox"),
+        sandbox: z.string().describe("Environment name"),
+        command: z.string().describe("Shell command to run inside the environment"),
+        workdir: z.string().optional().describe("Working directory inside the environment"),
       }),
       handler: async ({ sandbox, command, workdir }, { signal }) => {
         const at = new Date().toLocaleTimeString();
@@ -178,7 +200,13 @@ export function SandboxWorkbench({ modelLabel }: { modelLabel: string }) {
           appendEntry({ id, sandbox, command, at, ...result });
 
           const combined = [result.stdout, result.stderr].filter(Boolean).join("\n").trim();
-          return combined || "(command produced no output)";
+          // Structured, so the card can show the exit status without parsing prose out
+          // of the output. A non-zero exit is reported, not thrown: third-party tools
+          // signal findings that way and their output is the point.
+          return {
+            output: combined || "(command produced no output)",
+            exitCode: result.exitCode,
+          };
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
           appendEntry({ id, sandbox, command, at, error: message });
@@ -187,17 +215,12 @@ export function SandboxWorkbench({ modelLabel }: { modelLabel: string }) {
         }
       },
       render: ({ status, args, result }) => (
-        <ToolCard label="execInSandbox" tone={status === "complete" ? "green" : "blue"}>
-          <code className="mb-2 block font-mono text-xs break-all text-neutral-700 dark:text-neutral-300">
-            {args?.sandbox ? `${args.sandbox} $ ` : "$ "}
-            {args?.command ?? ""}
-          </code>
-          {status === "complete" ? (
-            <CodeBlock className="max-h-56">{String(result ?? "")}</CodeBlock>
-          ) : (
-            <Spinner label="running" />
-          )}
-        </ToolCard>
+        <CommandCard
+          status={status}
+          sandbox={args?.sandbox}
+          command={args?.command}
+          result={result}
+        />
       ),
     },
     [appendEntry],
@@ -214,9 +237,9 @@ export function SandboxWorkbench({ modelLabel }: { modelLabel: string }) {
     {
       name: "stopSandbox",
       description:
-        "Stop a running sandbox without removing it. Requires the user to approve a card " +
-        "in the UI; call it directly rather than asking for confirmation in chat first.",
-      parameters: z.object({ sandbox: z.string().describe("Sandbox name to stop") }),
+        "Stop a running environment without removing it. Requires the user to approve a " +
+        "card in the UI; call it directly rather than asking for confirmation in chat first.",
+      parameters: z.object({ sandbox: z.string().describe("Environment name to stop") }),
       render: ({ status, args, respond }) => {
         // While status is "inProgress" the args are still streaming in, so `sandbox`
         // may not be set yet.
@@ -226,9 +249,9 @@ export function SandboxWorkbench({ modelLabel }: { modelLabel: string }) {
           <ConfirmCard
             status={status}
             respond={respond}
-            title={`Stop sandbox "${target ?? "…"}"?`}
-            description="The sandbox can be restarted later. Running work inside it will be interrupted."
-            confirmLabel="Stop sandbox"
+            title={`Stop environment "${target ?? "…"}"?`}
+            description="It can be restarted later. Work running inside it will be interrupted."
+            confirmLabel="Stop environment"
             action={async () => {
               if (!target) throw new Error("No sandbox name was provided.");
               return (await api.stopSandbox(target)).output;
@@ -245,9 +268,10 @@ export function SandboxWorkbench({ modelLabel }: { modelLabel: string }) {
     {
       name: "removeSandbox",
       description:
-        "Permanently remove a sandbox and all its resources. Requires the user to approve " +
-        "a card in the UI; call it directly rather than asking for confirmation in chat first.",
-      parameters: z.object({ sandbox: z.string().describe("Sandbox name to remove") }),
+        "Permanently remove an environment and all its resources. Requires the user to " +
+        "approve a card in the UI; call it directly rather than asking for confirmation " +
+        "in chat first.",
+      parameters: z.object({ sandbox: z.string().describe("Environment name to remove") }),
       render: ({ status, args, respond }) => {
         const target = args?.sandbox;
 
@@ -255,9 +279,9 @@ export function SandboxWorkbench({ modelLabel }: { modelLabel: string }) {
           <ConfirmCard
             status={status}
             respond={respond}
-            title={`Remove sandbox "${target ?? "…"}"?`}
-            description="This deletes the sandbox and its associated resources. It cannot be undone. Files in mounted host directories are not affected."
-            confirmLabel="Remove permanently"
+            title={`Close out environment "${target ?? "…"}"?`}
+            description="This deletes the environment and its resources, and cannot be undone. Files in the mounted client folder are not affected."
+            confirmLabel="Close out"
             action={async () => {
               if (!target) throw new Error("No sandbox name was provided.");
               return (await api.removeSandbox(target)).output;
@@ -291,43 +315,52 @@ export function SandboxWorkbench({ modelLabel }: { modelLabel: string }) {
 
   return (
     <>
-      <main className="mx-auto flex w-full max-w-6xl flex-col gap-6 p-6">
-        <header>
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <h1 className="text-lg font-semibold text-neutral-900 dark:text-neutral-100">
-              Docker Sandboxes Controller
+      <main className="flex h-screen min-w-0 flex-col gap-4 p-5">
+        <header className="flex items-center justify-between gap-4">
+          <div className="min-w-0">
+            <h1 className="text-base font-semibold tracking-tight text-ink">
+              Ledger Operations
             </h1>
+            <p className="mt-0.5 text-xs text-ink-muted">
+              Isolated microVMs for client work. Stop and close-out require your signature.
+            </p>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-2">
+            {/* Stable hook for the recorder: `agent.isRunning` is the only reliable
+                turn-completion signal, and scraping prose for it is brittle. */}
+            <span data-testid="agent-status">
+              <Badge tone={agent.isRunning ? "accent" : "neutral"}>
+                <Dot tone={agent.isRunning ? "accent" : "neutral"} />
+                {agent.isRunning ? "Working…" : "Idle."}
+              </Badge>
+            </span>
             {/* Which model is driving matters when comparing providers side by side. */}
             <Badge tone="neutral">{modelLabel}</Badge>
           </div>
-          <p className="mt-1 text-sm text-neutral-500 dark:text-neutral-400">
-            A CopilotKit agent driving the local <code className="font-mono">docker sandbox</code>{" "}
-            CLI. {agent.isRunning ? "Working…" : "Idle."}
-          </p>
         </header>
 
         <SandboxDashboard state={state} />
         <TerminalPane entries={entries} onClear={() => setEntries([])} />
-
-        <footer className="text-xs text-neutral-400 dark:text-neutral-500">
-          Stop and remove require your approval. Interactive{" "}
-          <code className="font-mono">docker sandbox run</code> sessions are not exposed — use a
-          terminal for those.
-        </footer>
       </main>
 
       {/*
-        CopilotSidebar is an overlay, and its `children` prop is the chat-view slot
-        render-prop — not page content. The app content is therefore a sibling above,
-        not a child.
+        `children` here is the chat-view slot render-prop, not page content — the app
+        content is a sibling above, not a child. The sidebar narrows the page rather than
+        floating over it, so `main` must NOT also reserve the width: doing that subtracts
+        it twice and squeezes the console into a third of the window.
       */}
       <CopilotSidebar
         agentId="default"
         defaultOpen
         // Required: without an explicit width the aside collapses to ~1px and the chat
         // is invisible even though it is mounted and functional.
-        width={420}
-        labels={{ chatInputPlaceholder: "Create a sandbox, run a command, check state…" }}
+        width={CHAT_WIDTH}
+        labels={{
+          modalHeaderTitle: "Close assistant",
+          welcomeMessageText: "What are we closing today?",
+          chatInputPlaceholder: "Open an environment, run a reconciliation, check egress…",
+        }}
       />
     </>
   );
