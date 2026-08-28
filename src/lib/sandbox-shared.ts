@@ -82,3 +82,21 @@ export interface ApiFailure {
 }
 
 export type ApiResponse<T> = { ok: true; data: T } | ApiFailure;
+
+/** Default egress policy for a sandbox, per `docker sandbox network proxy --policy`. */
+export type NetworkPolicy = "allow" | "deny";
+
+/**
+ * The proxy configuration applied to one sandbox.
+ *
+ * The CLI has no "read current policy" verb, so this is what *this* call set, not a
+ * queried state. Treat it as a receipt for the change, not as the source of truth —
+ * `network log`'s `rule` column is where the effective policy is actually observable.
+ */
+export interface NetworkPolicyResult {
+  sandbox: string;
+  policy?: NetworkPolicy;
+  allowHosts: string[];
+  blockHosts: string[];
+  output: string;
+}

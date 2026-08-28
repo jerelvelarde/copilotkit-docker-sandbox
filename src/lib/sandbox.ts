@@ -19,6 +19,8 @@ import {
   SANDBOX_AGENTS,
   type NetworkHost,
   type NetworkLog,
+  type NetworkPolicy,
+  type NetworkPolicyResult,
   type SandboxAgent,
   type SandboxErrorKind,
   type SandboxSummary,
@@ -27,7 +29,22 @@ import {
 // Re-exported so server-side callers can import everything from one place. Client code
 // must import these from ./sandbox-shared instead — see the note in that file.
 export { SANDBOX_AGENTS };
-export type { NetworkHost, NetworkLog, SandboxAgent, SandboxErrorKind, SandboxSummary };
+export type {
+  NetworkHost,
+  NetworkLog,
+  NetworkPolicy,
+  NetworkPolicyResult,
+  SandboxAgent,
+  SandboxErrorKind,
+  SandboxSummary,
+};
+
+export interface NetworkPolicyInput {
+  sandbox: string;
+  policy?: NetworkPolicy;
+  allowHosts?: string[];
+  blockHosts?: string[];
+}
 
 const execFileAsync = promisify(execFile);
 
@@ -154,16 +171,48 @@ export function truncate(output: string): string {
 interface CliResult {
   stdout: string;
   stderr: string;
+  /** Present only when the caller opted into non-zero exits. */
+  exitCode?: number;
 }
 
 interface RunOptions {
   timeoutMs?: number;
   signal?: AbortSignal;
+  /**
+   * Return a non-zero exit as a result instead of throwing.
+   *
+   * Only `exec` sets this. For every other verb a non-zero exit means the operation did
+   * not happen, but `docker sandbox exec` forwards the *inner* command's status: a linter
+   * finding 3 problems, or a reconciliation finding a variance, exits non-zero and is
+   * still a completed run whose output is the whole point. Throwing there discards the
+   * stdout the caller asked for.
+   *
+   * Failures to spawn or reach the CLI (ENOENT, timeout, abort) still throw, because
+   * those produce no output to report.
+   */
+  allowNonZeroExit?: boolean;
+}
+
+/** Node attaches the child's captured output and status to the thrown error. */
+function exitFailure(err: unknown): { stdout: string; stderr: string; exitCode: number } | null {
+  const e = err as NodeJS.ErrnoException & {
+    stdout?: string;
+    stderr?: string;
+    code?: string | number;
+    killed?: boolean;
+  };
+
+  // `killed` covers the timeout path, where `code` is also numeric but the run was cut
+  // short rather than finished.
+  if (e.killed || typeof e.code !== "number") return null;
+
+  return { stdout: e.stdout ?? "", stderr: e.stderr ?? "", exitCode: e.code };
 }
 
 /**
- * Spawn `docker sandbox <args>`. Non-zero exits become SandboxError; a non-zero exit
- * is never swallowed, because the agent needs the stderr text to explain the failure.
+ * Spawn `docker sandbox <args>`. Non-zero exits become SandboxError unless the caller
+ * passes `allowNonZeroExit`; the stderr text is never swallowed either way, because the
+ * agent needs it to explain what happened.
  */
 async function runCli(args: string[], opts: RunOptions = {}): Promise<CliResult> {
   try {
@@ -173,8 +222,12 @@ async function runCli(args: string[], opts: RunOptions = {}): Promise<CliResult>
       shell: false,
       signal: opts.signal,
     });
-    return { stdout: stdout ?? "", stderr: stderr ?? "" };
+    return { stdout: stdout ?? "", stderr: stderr ?? "", exitCode: 0 };
   } catch (err) {
+    if (opts.allowNonZeroExit) {
+      const failed = exitFailure(err);
+      if (failed) return failed;
+    }
     throw toSandboxError(err, args, opts.timeoutMs ?? DEFAULT_TIMEOUT_MS);
   }
 }
@@ -369,6 +422,8 @@ export interface ExecInput {
 export interface ExecResult {
   stdout: string;
   stderr: string;
+  /** The inner command's exit status. Non-zero is reported, not thrown. */
+  exitCode: number;
 }
 
 /**
@@ -399,8 +454,8 @@ export async function execInSandbox(
   }
   args.push(sandbox, "sh", "-lc", input.command);
 
-  const { stdout, stderr } = await runCli(args, opts);
-  return { stdout: truncate(stdout), stderr: truncate(stderr) };
+  const { stdout, stderr, exitCode } = await runCli(args, { ...opts, allowNonZeroExit: true });
+  return { stdout: truncate(stdout), stderr: truncate(stderr), exitCode: exitCode ?? 0 };
 }
 
 export async function stopSandbox(name: string, opts: RunOptions = {}): Promise<string> {
@@ -499,4 +554,75 @@ export async function readNetworkLog(
   const output = truncate(stdout.trim());
 
   return { ...parseNetworkLog(output), output };
+}
+
+/**
+ * A domain, IP, or `host:port` accepted by `--allow-host` / `--block-host`.
+ *
+ * Leading `-` is excluded so a value can never reach argv as a flag, matching the rule
+ * used for sandbox names above. Wildcards are allowed because the CLI's own rules use
+ * them (`*.docker.io:443`).
+ */
+const NETWORK_HOST_RE = /^[A-Za-z0-9*][A-Za-z0-9.*_-]*(:\d{1,5})?$/;
+
+function assertValidNetworkHost(value: string): string {
+  const host = value.trim();
+  if (!NETWORK_HOST_RE.test(host)) {
+    throw new SandboxError(
+      "bad-request",
+      `Invalid host ${JSON.stringify(value)}. Expected a domain, IP, or host:port, ` +
+        "optionally with a leading wildcard.",
+    );
+  }
+  return host;
+}
+
+/**
+ * Set the egress policy for one sandbox.
+ *
+ * Unlike `network log`, this IS per-sandbox — it takes the sandbox as its first argument.
+ * `--policy deny` makes egress deny-by-default, which is what turns the microVM into a
+ * boundary for data as well as for execution: an allowlist of zero means the workspace
+ * cannot leave the box.
+ *
+ * The CLI exits non-zero on an unknown sandbox, so no existence check is needed here.
+ */
+export async function setNetworkPolicy(
+  input: NetworkPolicyInput,
+  opts: RunOptions = {},
+): Promise<NetworkPolicyResult> {
+  const sandbox = assertValidSandboxName(input.sandbox);
+
+  const allowHosts = (input.allowHosts ?? []).map(assertValidNetworkHost);
+  const blockHosts = (input.blockHosts ?? []).map(assertValidNetworkHost);
+
+  if (!input.policy && allowHosts.length === 0 && blockHosts.length === 0) {
+    throw new SandboxError(
+      "bad-request",
+      "Nothing to apply: pass a policy, an allow list, or a block list.",
+    );
+  }
+
+  if (input.policy && input.policy !== "allow" && input.policy !== "deny") {
+    throw new SandboxError("bad-request", `policy must be "allow" or "deny"`);
+  }
+
+  const args = ["network", "proxy", sandbox];
+  if (input.policy) args.push("--policy", input.policy);
+  for (const host of allowHosts) args.push("--allow-host", host);
+  for (const host of blockHosts) args.push("--block-host", host);
+
+  const { stdout, stderr } = await runCli(args, opts);
+
+  return {
+    sandbox,
+    policy: input.policy,
+    allowHosts,
+    blockHosts,
+    // The CLI is quiet on success, so fall back to a statement of what was applied
+    // rather than rendering an empty card.
+    output:
+      truncate([stdout, stderr].filter(Boolean).join("\n").trim()) ||
+      `Applied to ${sandbox}.`,
+  };
 }

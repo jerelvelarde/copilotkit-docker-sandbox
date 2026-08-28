@@ -5,11 +5,19 @@
  * in-flight work instead of leaving a request racing the next turn.
  */
 
-import type { ApiResponse, SandboxSummary } from "./sandbox-shared";
+import type {
+  ApiResponse,
+  NetworkLog,
+  NetworkPolicy,
+  NetworkPolicyResult,
+  SandboxSummary,
+} from "./sandbox-shared";
 
 export interface ExecResult {
   stdout: string;
   stderr: string;
+  /** The inner command's exit status. Non-zero is a finding, not a transport failure. */
+  exitCode: number;
 }
 
 /** Thrown for any non-ok envelope, carrying the server's error kind. */
@@ -90,7 +98,16 @@ export function removeSandbox(sandbox: string, signal?: AbortSignal) {
 }
 
 export function fetchNetworkLog(limit: number, signal?: AbortSignal) {
-  return request<{ entries: unknown[]; output: string }>(`/api/network-log?limit=${limit}`, {
-    signal,
-  });
+  return request<NetworkLog>(`/api/network-log?limit=${limit}`, { signal });
+}
+
+export function setNetworkPolicy(
+  sandbox: string,
+  input: { policy?: NetworkPolicy; allowHosts?: string[]; blockHosts?: string[] },
+  signal?: AbortSignal,
+) {
+  return request<NetworkPolicyResult>(
+    `/api/sandboxes/${encodeURIComponent(sandbox)}/network-policy`,
+    { method: "POST", body: JSON.stringify(input), signal },
+  );
 }
