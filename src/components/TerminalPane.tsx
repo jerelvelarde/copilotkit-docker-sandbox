@@ -8,21 +8,24 @@ export interface ExecEntry {
   command: string;
   stdout?: string;
   stderr?: string;
+  exitCode?: number;
   error?: string;
   at: string;
 }
 
-/** Running history of every command the copilot ran, newest first. */
-export function TerminalPane({
-  entries,
-  onClear,
-}: {
-  entries: ExecEntry[];
-  onClear: () => void;
-}) {
+/**
+ * Every command the copilot ran, newest first.
+ *
+ * Kept separate from the chat on purpose: the chat is a conversation and can be cleared
+ * or scrolled away, whereas this is the record of what actually touched the client's
+ * files.
+ */
+export function TerminalPane({ entries, onClear }: { entries: ExecEntry[]; onClear: () => void }) {
   return (
     <Panel
-      title="Command output"
+      title="Activity"
+      subtitle="Commands executed inside client environments"
+      className="flex min-h-0 flex-1 flex-col"
       actions={
         entries.length > 0 ? (
           <Button variant="ghost" onClick={onClear}>
@@ -31,34 +34,38 @@ export function TerminalPane({
         ) : null
       }
     >
-      <div className="space-y-3 p-4">
+      <div className="min-h-0 flex-1 overflow-y-auto">
         {entries.length === 0 ? (
-          <p className="text-sm text-neutral-500 dark:text-neutral-400">
-            Nothing run yet. Ask the copilot to execute something in a sandbox.
+          <p className="px-4 py-6 text-center text-sm text-ink-subtle">
+            Nothing has run yet.
           </p>
         ) : (
-          entries.map((entry) => (
-            <div key={entry.id}>
-              <div className="mb-1.5 flex flex-wrap items-center gap-2">
-                <Badge tone={entry.error ? "red" : "blue"}>{entry.sandbox}</Badge>
-                <code className="font-mono text-xs break-all text-neutral-700 dark:text-neutral-300">
-                  $ {entry.command}
-                </code>
-                <span className="ml-auto text-xs text-neutral-400">{entry.at}</span>
-              </div>
+          <ul className="divide-y divide-border-hair">
+            {entries.map((entry) => (
+              <li key={entry.id} className="px-4 py-3">
+                <div className="mb-1.5 flex flex-wrap items-center gap-2">
+                  <Badge tone={entry.error ? "negative" : "accent"}>{entry.sandbox}</Badge>
+                  <code className="min-w-0 flex-1 truncate font-mono text-xs text-ink-muted">
+                    $ {entry.command}
+                  </code>
+                  {entry.exitCode !== undefined && entry.exitCode !== 0 && (
+                    <Badge tone="caution">exit {entry.exitCode}</Badge>
+                  )}
+                  <span className="tnum shrink-0 text-[11px] text-ink-subtle">{entry.at}</span>
+                </div>
 
-              {entry.error ? (
-                <p className="rounded-md border border-red-200 bg-red-50 p-2 text-xs text-red-800 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">
-                  {entry.error}
-                </p>
-              ) : (
-                <CodeBlock>
-                  {[entry.stdout, entry.stderr].filter(Boolean).join("\n").trim() ||
-                    "(no output)"}
-                </CodeBlock>
-              )}
-            </div>
-          ))
+                {entry.error ? (
+                  <p className="rounded-md border border-negative/30 bg-negative-soft p-2 text-xs text-negative">
+                    {entry.error}
+                  </p>
+                ) : (
+                  <CodeBlock className="max-h-40">
+                    {[entry.stdout, entry.stderr].filter(Boolean).join("\n").trim() || "(no output)"}
+                  </CodeBlock>
+                )}
+              </li>
+            ))}
+          </ul>
         )}
       </div>
     </Panel>

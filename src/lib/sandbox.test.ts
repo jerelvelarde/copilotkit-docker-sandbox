@@ -499,3 +499,110 @@ describe("parseNetworkLog", () => {
     expect(log.output).toBe(REAL_OUTPUT);
   });
 });
+
+describe("setNetworkPolicy", () => {
+  it("builds argv with the policy and one flag per host", async () => {
+    execFileMock.mockResolvedValue({ stdout: "", stderr: "" });
+
+    await sandbox.setNetworkPolicy({
+      sandbox: "close-box",
+      policy: "deny",
+      allowHosts: ["api.bank.example:443", "*.docker.io"],
+      blockHosts: ["telemetry.vendor.example"],
+    });
+
+    expect(execFileMock).toHaveBeenCalledTimes(1);
+    expect(execFileMock.mock.calls[0][1]).toEqual([
+      "sandbox",
+      "network",
+      "proxy",
+      "close-box",
+      "--policy",
+      "deny",
+      "--allow-host",
+      "api.bank.example:443",
+      "--allow-host",
+      "*.docker.io",
+      "--block-host",
+      "telemetry.vendor.example",
+    ]);
+  });
+
+  it("reports what was applied when the CLI is silent on success", async () => {
+    execFileMock.mockResolvedValue({ stdout: "", stderr: "" });
+
+    const result = await sandbox.setNetworkPolicy({ sandbox: "close-box", policy: "deny" });
+
+    expect(result).toMatchObject({ sandbox: "close-box", policy: "deny", allowHosts: [] });
+    expect(result.output).toMatch(/Applied to close-box/);
+  });
+
+  it("rejects a host that would reach argv as a flag", async () => {
+    await expect(
+      sandbox.setNetworkPolicy({ sandbox: "close-box", allowHosts: ["--policy"] }),
+    ).rejects.toThrow(/Invalid host/);
+    expect(execFileMock).not.toHaveBeenCalled();
+  });
+
+  it("refuses a call that would change nothing", async () => {
+    await expect(sandbox.setNetworkPolicy({ sandbox: "close-box" })).rejects.toThrow(
+      /Nothing to apply/,
+    );
+    expect(execFileMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("exec exit status", () => {
+  /**
+   * `docker sandbox exec` forwards the inner command's status. A vendor tool that exits
+   * non-zero to signal a finding still produced the output the caller wanted, so the
+   * output must survive.
+   */
+  it("returns output and the code when the inner command exits non-zero", async () => {
+    execFileMock.mockRejectedValue(
+      Object.assign(new Error("Command failed"), {
+        code: 2,
+        stdout: '{"variance": 1284.5}\n',
+        stderr: "",
+      }),
+    );
+
+    const result = await sandbox.execInSandbox({ sandbox: "box", command: "reconcile" });
+
+    expect(result).toEqual({ stdout: '{"variance": 1284.5}\n', stderr: "", exitCode: 2 });
+  });
+
+  it("reports exit code 0 on success", async () => {
+    execFileMock.mockResolvedValue({ stdout: "ok", stderr: "" });
+
+    await expect(sandbox.execInSandbox({ sandbox: "box", command: "true" })).resolves.toEqual({
+      stdout: "ok",
+      stderr: "",
+      exitCode: 0,
+    });
+  });
+
+  it("still throws when the CLI itself cannot run", async () => {
+    execFileMock.mockRejectedValue(Object.assign(new Error("spawn ENOENT"), { code: "ENOENT" }));
+
+    await expect(sandbox.execInSandbox({ sandbox: "box", command: "true" })).rejects.toThrow(
+      /docker/i,
+    );
+  });
+
+  it("still throws on a timeout, which has a numeric code but no usable output", async () => {
+    execFileMock.mockRejectedValue(
+      Object.assign(new Error("timeout"), { code: 1, killed: true, signal: "SIGTERM" }),
+    );
+
+    await expect(sandbox.execInSandbox({ sandbox: "box", command: "sleep 999" })).rejects.toThrow();
+  });
+
+  it("does not swallow a non-zero exit for other verbs", async () => {
+    execFileMock.mockRejectedValue(
+      Object.assign(new Error("Command failed"), { code: 1, stdout: "", stderr: "no such sandbox" }),
+    );
+
+    await expect(sandbox.removeSandbox("gone")).rejects.toThrow(/no such sandbox/);
+  });
+});

@@ -1,6 +1,6 @@
 "use client";
 
-import { Badge, Button, Panel, Spinner, type Tone } from "@/components/ui";
+import { Badge, Button, Dot, Panel, Spinner, type Tone } from "@/components/ui";
 import type { SandboxesState } from "@/hooks/use-sandboxes";
 import type { SandboxSummary } from "@/lib/sandbox-shared";
 
@@ -8,45 +8,55 @@ import type { SandboxSummary } from "@/lib/sandbox-shared";
 function statusTone(status?: string): Tone {
   if (!status) return "neutral";
   const s = status.toLowerCase();
-  if (s.includes("run")) return "green";
-  if (s.includes("stop") || s.includes("exit")) return "amber";
-  if (s.includes("error") || s.includes("fail")) return "red";
+  if (s.includes("run")) return "positive";
+  if (s.includes("stop") || s.includes("exit")) return "caution";
+  if (s.includes("error") || s.includes("fail")) return "negative";
   return "neutral";
 }
 
-function SandboxCard({ sandbox }: { sandbox: SandboxSummary }) {
+/** The mounted folder is the engagement, so its name is the most useful label. */
+function folderName(workspace: string): string {
+  const parts = workspace.split("/").filter(Boolean);
+  return parts[parts.length - 1] ?? workspace;
+}
+
+function Row({ sandbox }: { sandbox: SandboxSummary }) {
   const { name, agent, status, workspaces } = sandbox;
 
   return (
-    <li className="rounded-lg border border-neutral-200 bg-white p-3 dark:border-neutral-800 dark:bg-neutral-950">
-      <div className="flex items-start justify-between gap-2">
-        <span className="font-mono text-sm font-medium break-all text-neutral-900 dark:text-neutral-100">
-          {name}
-        </span>
-        {status && <Badge tone={statusTone(status)}>{status}</Badge>}
-      </div>
-
-      <dl className="mt-2 space-y-1 text-xs text-neutral-600 dark:text-neutral-400">
-        {agent && (
-          <div className="flex gap-2">
-            <dt className="shrink-0 text-neutral-500">agent</dt>
-            <dd className="font-mono">{agent}</dd>
+    <tr className="border-b border-border-hair last:border-0">
+      <td className="px-4 py-2.5">
+        <span className="font-mono text-xs font-medium text-ink">{name}</span>
+      </td>
+      <td className="px-4 py-2.5">
+        {workspaces.length > 0 ? (
+          <div className="min-w-0">
+            <div className="truncate text-xs font-medium text-ink">
+              {folderName(workspaces[0])}
+            </div>
+            <div className="truncate font-mono text-[10px] text-ink-subtle">{workspaces[0]}</div>
+            {workspaces.length > 1 && (
+              <div className="text-[10px] text-ink-subtle">
+                +{workspaces.length - 1} more mount{workspaces.length > 2 ? "s" : ""}
+              </div>
+            )}
           </div>
+        ) : (
+          <span className="text-xs text-ink-subtle">—</span>
         )}
-        {workspaces.length > 0 && (
-          <div className="flex gap-2">
-            <dt className="shrink-0 text-neutral-500">
-              {workspaces.length === 1 ? "mount" : "mounts"}
-            </dt>
-            <dd className="space-y-0.5 font-mono break-all">
-              {workspaces.map((w) => (
-                <div key={w}>{w}</div>
-              ))}
-            </dd>
-          </div>
+      </td>
+      <td className="px-4 py-2.5">
+        <span className="font-mono text-xs text-ink-muted">{agent ?? "—"}</span>
+      </td>
+      <td className="px-4 py-2.5 text-right">
+        {status && (
+          <Badge tone={statusTone(status)}>
+            <Dot tone={statusTone(status)} />
+            {status}
+          </Badge>
         )}
-      </dl>
-    </li>
+      </td>
+    </tr>
   );
 }
 
@@ -55,12 +65,8 @@ export function SandboxDashboard({ state }: { state: SandboxesState }) {
 
   return (
     <Panel
-      title={
-        <span className="flex items-center gap-2">
-          Sandboxes
-          <span className="text-xs font-normal text-neutral-500">{sandboxes.length}</span>
-        </span>
-      }
+      title="Engagement environments"
+      subtitle={workspaceRoot ? `Mounts restricted to ${workspaceRoot}` : undefined}
       actions={
         <span className="flex items-center gap-3">
           {isLoading && <Spinner label="loading" />}
@@ -70,37 +76,41 @@ export function SandboxDashboard({ state }: { state: SandboxesState }) {
         </span>
       }
     >
-      <div className="p-4">
-        {error ? (
-          <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm dark:border-red-900 dark:bg-red-950/40">
-            <div className="mb-1 flex items-center gap-2">
-              <Badge tone="red">{error.kind}</Badge>
-            </div>
-            <p className="text-red-800 dark:text-red-300">{error.message}</p>
-          </div>
-        ) : sandboxes.length === 0 ? (
-          <p className="text-sm text-neutral-500 dark:text-neutral-400">
-            {isLoading
-              ? "Reading sandbox list…"
-              : "No sandboxes yet. Ask the copilot to create one."}
-          </p>
-        ) : (
-          <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+      {error ? (
+        <div className="m-4 rounded-md border border-negative/30 bg-negative-soft p-3">
+          <Badge tone="negative">{error.kind}</Badge>
+          <p className="mt-2 text-sm text-negative">{error.message}</p>
+        </div>
+      ) : sandboxes.length === 0 ? (
+        <p className="px-4 py-6 text-center text-sm text-ink-subtle">
+          {isLoading ? "Reading environments…" : "No environments open."}
+        </p>
+      ) : (
+        <table className="w-full table-fixed border-collapse text-left">
+          <thead>
+            <tr className="border-b border-border-hair bg-surface-inset">
+              {[
+                ["Environment", "w-[26%]"],
+                ["Client folder", "w-[42%]"],
+                ["Agent", "w-[16%]"],
+                ["Status", "w-[16%] text-right"],
+              ].map(([label, cls]) => (
+                <th
+                  key={label}
+                  className={`px-4 py-2 text-[11px] font-semibold tracking-wide text-ink-subtle uppercase ${cls}`}
+                >
+                  {label}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
             {sandboxes.map((s) => (
-              <SandboxCard key={s.name} sandbox={s} />
+              <Row key={s.name} sandbox={s} />
             ))}
-          </ul>
-        )}
-
-        {workspaceRoot && (
-          <p className="mt-4 text-xs text-neutral-500 dark:text-neutral-400">
-            Mounts are restricted to{" "}
-            <code className="font-mono text-neutral-700 dark:text-neutral-300">
-              {workspaceRoot}
-            </code>
-          </p>
-        )}
-      </div>
+          </tbody>
+        </table>
+      )}
     </Panel>
   );
 }
