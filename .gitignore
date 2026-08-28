@@ -42,8 +42,14 @@ yarn-error.log*
 *.tsbuildinfo
 next-env.d.ts
 
-# Demo recording artifacts (regenerate with scripts/record-demo.mjs)
+# Recording artifacts (regenerate with scripts/record-walkthrough.mjs)
+recordings/
 demo-output/
 
 # Git worktrees created inside the repo
 .claude/worktrees/
+
+# Video lives on the pr-media branch rather than in the history — the stills next to it
+# are committed, since the README needs them to render.
+docs/media/*.mp4
+docs/media/*.webm

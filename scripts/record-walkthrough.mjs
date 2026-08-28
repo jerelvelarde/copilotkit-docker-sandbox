@@ -1,11 +1,12 @@
 /**
- * Records a demo of the Docker Sandboxes Controller driving a real microVM.
+ * Records the console driving a real microVM through a month-end close.
  *
- * Runs the app end-to-end through the chat UI: create a sandbox, exec inside it, then
- * remove it through the human-in-the-loop approval card. Captures video plus a still at
- * each beat.
+ * Runs end-to-end through the chat UI: open an isolated environment over a client's
+ * ledger folder, lock its egress, run the vendor's reconciliation inside it, read what
+ * that tool tried to reach on the network, then close the environment out through the
+ * approval card. Captures video plus a still at each beat.
  *
- * Usage: node scripts/record-demo.mjs <baseUrl> [outDir]
+ * Usage: node scripts/record-walkthrough.mjs <baseUrl> [outDir]
  */
 
 import { chromium } from "playwright";
@@ -14,17 +15,40 @@ import os from "node:os";
 import path from "node:path";
 
 const BASE_URL = process.argv[2];
-const OUT_DIR = process.argv[3] ?? "demo-output";
+const OUT_DIR = process.argv[3] ?? "recordings";
 
 if (!BASE_URL) {
-  console.error("usage: node scripts/record-demo.mjs <baseUrl> [outDir]");
+  console.error("usage: node scripts/record-walkthrough.mjs <baseUrl> [outDir]");
   process.exit(1);
 }
 
-const VIEWPORT = { width: 1440, height: 900 };
-const SANDBOX_NAME = "demo-box";
-/** Must sit under SANDBOX_WORKSPACE_ROOT (default ~/Projects) or the mount is refused. */
-const WORKSPACE = process.env.DEMO_WORKSPACE ?? path.join(os.homedir(), "Projects", "sbx-demo");
+/**
+ * 16:9, laid out at 1280x720 CSS pixels but rasterized to a 1920x1080 file, so every
+ * element lands 1.5x larger in frame and stays sharp.
+ *
+ * The zoom comes from the *device scale factor*, not from the video size. Playwright
+ * only ever scales a captured frame DOWN to fit `recordVideo.size`; it never scales up.
+ * Asking for a 1280x720 viewport in a 1920x1080 file therefore does not magnify
+ * anything — it paints the page at natural size into the top-left corner and fills the
+ * remaining two fifths of the frame with grey.
+ *
+ * So the window is sized in CSS pixels and Chromium is told to rasterize at 1.5x. With
+ * `viewport: null` the page adopts that window, giving a 1280x720 layout on a 1920x1080
+ * surface, which is what the recorder captures. LAYOUT x SCALE must equal VIDEO.
+ */
+const LAYOUT = { width: 1280, height: 720 };
+const SCALE = 1.5;
+const VIDEO = { width: LAYOUT.width * SCALE, height: LAYOUT.height * SCALE };
+
+const SANDBOX_NAME = "northwind-march-close";
+
+/**
+ * The client folder to mount. Must sit under SANDBOX_WORKSPACE_ROOT or the workspace
+ * allowlist refuses it. Build it with `python3 fixtures/make-ledger.py <path>`.
+ */
+const WORKSPACE =
+  process.env.WALKTHROUGH_WORKSPACE ??
+  path.join(os.homedir(), "Projects", "northwind-ledger");
 
 /** Agent turns involve real LLM latency, image pulls, and VM boots. */
 const TURN_TIMEOUT = 240_000;
@@ -36,11 +60,19 @@ async function main() {
   await mkdir(path.join(OUT_DIR, "video"), { recursive: true });
   await mkdir(path.join(OUT_DIR, "stills"), { recursive: true });
 
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({
+    args: [
+      `--force-device-scale-factor=${SCALE}`,
+      `--window-size=${LAYOUT.width},${LAYOUT.height}`,
+    ],
+  });
   const context = await browser.newContext({
-    viewport: VIEWPORT,
-    recordVideo: { dir: path.join(OUT_DIR, "video"), size: VIEWPORT },
-    deviceScaleFactor: 1,
+    // Adopt the window rather than overriding it: an explicit viewport would reset the
+    // layout to CSS pixels and drop the capture back to 1280x720. `deviceScaleFactor`
+    // cannot be combined with a null viewport, which is why the scale is a launch flag.
+    viewport: null,
+    recordVideo: { dir: path.join(OUT_DIR, "video"), size: VIDEO },
+    colorScheme: "light",
   });
 
   const page = await context.newPage();
@@ -70,16 +102,19 @@ async function main() {
    * Critical: submitting while a run is in flight drops the pending tool result, leaving
    * a tool call with no result. Anthropic then rejects that history — and every later
    * turn in the thread — with AI_MissingToolResultsError. The app repairs this server
-   * side now, but the demo should not provoke it: a dropped result means a forgotten
-   * action.
+   * side now, but the recording should not provoke it: a dropped result means a
+   * forgotten action.
    *
    * Dashboard state is NOT a completion signal — `refresh()` runs inside the tool
-   * handler, well before the turn finishes. The header's Working/Idle text mirrors
-   * `agent.isRunning`, which is the real one.
+   * handler, well before the turn finishes. The status badge mirrors `agent.isRunning`,
+   * which is the real one, and carries a test id so this never scrapes prose.
    */
+  const STATUS = '[data-testid="agent-status"]';
+
   const isIdle = () =>
-    page.evaluate(() =>
-      /Idle/.test(document.querySelector("main header p")?.textContent ?? ""),
+    page.evaluate(
+      (sel) => /Idle/.test(document.querySelector(sel)?.textContent ?? ""),
+      STATUS,
     );
 
   const waitForIdle = async (timeout = TURN_TIMEOUT) => {
@@ -88,8 +123,8 @@ async function main() {
     // Let the run start so we don't observe the pre-submit idle state.
     await page
       .waitForFunction(
-        () => document.querySelector("main header p")?.textContent?.includes("Working"),
-        undefined,
+        (sel) => document.querySelector(sel)?.textContent?.includes("Working"),
+        STATUS,
         { timeout: 30_000 },
       )
       .catch(() => console.log("  (note: never observed 'Working' — turn may have been fast)"));
@@ -98,8 +133,8 @@ async function main() {
     // so a single idle reading is not the end of the turn. Require it to hold.
     while (Date.now() < deadline) {
       await page.waitForFunction(
-        () => document.querySelector("main header p")?.textContent?.includes("Idle"),
-        undefined,
+        (sel) => document.querySelector(sel)?.textContent?.includes("Idle"),
+        STATUS,
         { timeout: Math.max(1000, deadline - Date.now()) },
       );
       await settle(1500);
@@ -122,7 +157,7 @@ async function main() {
       () => (document.querySelector("aside.copilotKitSidebar textarea")?.value ?? "") === "",
     );
 
-  const ask = async (text, { attempts = 3 } = {}) => {
+  const ask = async (text, { attempts = 4 } = {}) => {
     for (let attempt = 1; attempt <= attempts; attempt += 1) {
       await input.click();
       if (!(await composerIsEmpty())) await input.fill("");
@@ -162,8 +197,7 @@ async function main() {
    * Ask, then wait for a concrete UI outcome. Anthropic returns transient `Overloaded`
    * (529) under load; the app reports it in a banner rather than hanging, so retry the
    * turn instead of failing the recording.
-   */
-  /**
+   *
    * `successLocator` is REQUIRED and must be the turn's actual observable result.
    *
    * Do not substitute "the agent went idle" for it. `agent.isRunning` is false in the gap
@@ -204,9 +238,11 @@ async function main() {
 
   const settle = (ms) => page.waitForTimeout(ms);
 
-  console.log(`Recording against ${BASE_URL}`);
+  console.log(
+    `Recording against ${BASE_URL} — ${LAYOUT.width}x${LAYOUT.height} layout at ${SCALE}x → ${VIDEO.width}x${VIDEO.height}`,
+  );
 
-  // Pre-flight: a leftover sandbox from an aborted run would make beat 1 fail with
+  // Pre-flight: a leftover environment from an aborted run would make beat 1 fail with
   // "sandbox already exists". Delete it directly rather than asking the agent to.
   const preflight = await fetch(`${BASE_URL}/api/sandboxes/${SANDBOX_NAME}`, {
     method: "DELETE",
@@ -234,71 +270,86 @@ async function main() {
   };
   await stripOverlays();
 
-  await page.getByText("Docker Sandboxes Controller").waitFor({ timeout: 30_000 });
+  await page.getByText("Ledger Operations").waitFor({ timeout: 30_000 });
   await settle(1200);
-  await still("dashboard-empty");
+  await still("console-empty");
 
   try {
-    // ---- Beat 1: create a sandbox -----------------------------------------------
-    // Gate on the tool card printing the CLI's own "Created sandbox" output, which only
-    // renders at status === "complete".
+    // ---- Beat 1: open the environment and lock it down ---------------------------
+    // One instruction, two tools: provisioning and the egress policy belong together,
+    // because the point is that the client's records are sealed in before any
+    // third-party code runs.
     //
-    // Do NOT gate on the dashboard card here: it appears the moment the poller sees the
-    // new VM, which is *inside* the still-running tool handler. Advancing there submits
-    // the next message mid-run, drops the pending tool result, and makes the model
-    // re-issue createSandbox — which then fails with "sandbox already exists".
+    // Gate on the policy card rather than the dashboard: the dashboard row appears the
+    // moment the poller sees the new VM, which is *inside* the still-running tool
+    // handler. Advancing there submits the next message mid-run and drops the pending
+    // tool result.
     await turn(
-      `Create a shell sandbox named ${SANDBOX_NAME} mounting ${WORKSPACE}. ` +
-        `Tell me when it is running.`,
-      page.getByText(/Created sandbox/i).first(),
+      `Open an isolated environment named ${SANDBOX_NAME} for the Northwind March close, ` +
+        `mounting ${WORKSPACE}. Then lock its egress down to deny-by-default with nothing ` +
+        `allowed out.`,
+      // Match a sentence only the policy card renders. A looser phrase like "deny by
+      // default" also appears in the model's own narration, which streams *before* the
+      // tool call resolves and would advance the recording a beat early.
+      page.getByText(/Client records cannot leave this environment/i).first(),
     );
-    console.log("  ✓ createSandbox completed");
-    await page
-      .locator("main")
-      .getByText(SANDBOX_NAME, { exact: false })
-      .first()
+    console.log("  ✓ environment provisioned and egress locked");
+    await page.locator("main").getByText(SANDBOX_NAME, { exact: false }).first()
       .waitFor({ timeout: TURN_TIMEOUT });
-    await page.locator("main").getByText("running").first().waitFor({ timeout: TURN_TIMEOUT });
-    console.log("  ✓ sandbox visible on dashboard");
+    // Capture before waiting for idle: the model's closing prose streams in afterwards
+    // and scrolls the card it is describing out of frame.
+    await settle(1400);
+    await still("environment-sealed");
     await waitForIdle();
-    console.log("  ✓ turn complete (agent idle)");
     await settle(2500);
-    await still("sandbox-running");
 
-    // ---- Beat 2: exec inside the microVM ----------------------------------------
-    // Spell the command out. Left open-ended, the model reconnoiters first (`pwd && ls`),
+    // ---- Beat 2: run the vendor's tool against the client's books ---------------
+    // Spell the command out. Left open-ended the model reconnoiters first (`ls`, `head`),
     // which is reasonable behaviour but makes the beat longer and less legible.
     //
-    // The success condition is the kernel string itself: `linuxkit` can only appear if the
-    // command really ran inside the VM rather than on the host.
+    // The success condition is the variance itself: the figure only exists if the script
+    // really read 842 statement lines off the mounted folder inside the VM.
     await turn(
-      `In ${SANDBOX_NAME}, run exactly this one command and show me the output: ` +
-        `uname -sr && whoami && cat ${WORKSPACE}/data.txt`,
-      page.getByText("linuxkit", { exact: false }).first(),
-    );
-    console.log("  ✓ exec output present (kernel string proves microVM)");
+      `In ${SANDBOX_NAME}, run exactly this one command and show me the result: ` +
+        `python3 ${WORKSPACE}/reconcile.py`,
+      page.getByText("1,284.50", { exact: false }).first(),
+      );
+    console.log("  ✓ reconciliation ran inside the microVM");
+    await settle(1400);
+    await still("reconciliation");
     await waitForIdle();
-    console.log("  ✓ turn complete (agent idle)");
     await settle(2500);
-    await still("exec-output");
 
-    // ---- Beat 3: destructive op gated by human approval ------------------------
-    const confirmButton = page.getByRole("button", { name: /Remove permanently/i });
-    await turn(`Remove the ${SANDBOX_NAME} sandbox.`, confirmButton);
+    // ---- Beat 3: what did the vendor's tool try to reach? -----------------------
+    // The blocked host is the payoff: the tool attempted an outbound call carrying the
+    // period and row count, and the proxy refused it.
+    await turn(
+      `What did that tool try to reach on the network from ${SANDBOX_NAME}?`,
+      page.getByText("telemetry.ledgerbridge.example", { exact: false }).first(),
+    );
+    console.log("  ✓ egress log shows the refused call");
+    await settle(1400);
+    await still("egress-refused");
+    await waitForIdle();
     await settle(2500);
-    await still("approval-card");
+
+    // ---- Beat 4: close-out is gated by a human signature ------------------------
+    const confirmButton = page.getByRole("button", { name: /Close out/i });
+    await turn(`Close out the ${SANDBOX_NAME} environment.`, confirmButton);
+    await settle(2500);
+    await still("authorisation-required");
     console.log("  ✓ approval card appeared — agent is blocked until a click");
 
     await confirmButton.click();
-    console.log("  ▸ approved");
+    console.log("  ▸ authorised");
 
     await page
       .locator("main")
-      .getByText("No sandboxes yet", { exact: false })
+      .getByText("No environments open.", { exact: false })
       .waitFor({ timeout: TURN_TIMEOUT });
     await settle(3000);
-    await still("removed");
-    console.log("  ✓ sandbox removed, dashboard back to empty");
+    await still("closed-out");
+    console.log("  ✓ environment closed out, console back to empty");
 
     if (failures.length) {
       console.log(`\n⚠ ${failures.length} browser error(s) during the run:`);
@@ -309,7 +360,9 @@ async function main() {
   } finally {
     // Always close: Playwright only flushes the video file on context.close(), so a
     // failed run would otherwise leave no recording of the failure.
-    await page.screenshot({ path: path.join(OUT_DIR, "stills", "99-final-state.png") }).catch(() => {});
+    await page
+      .screenshot({ path: path.join(OUT_DIR, "stills", "99-final-state.png") })
+      .catch(() => {});
     await context.close();
     await browser.close();
     console.log(`\nStills: ${shots.length}`);
@@ -318,6 +371,6 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error(`\n✗ demo failed: ${err.message}`);
+  console.error(`\n✗ recording failed: ${err.message}`);
   process.exitCode = 1;
 });
