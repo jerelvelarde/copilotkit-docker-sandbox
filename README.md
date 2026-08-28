@@ -163,7 +163,7 @@ pnpm build
 | `scripts/probe-tool-turn.mjs <baseUrl>` | Two-turn probe of a frontend-tool round trip. Useful for isolating whether a broken turn is the server's conversion or the client's history. |
 
 The design notes, including the CLI quirks and failure modes found while building this, are
-in [`docs/superpowers/specs/`](docs/superpowers/specs/).
+in [`docs/design/`](docs/design/).
 
 ### Interrupted runs
 
@@ -175,7 +175,7 @@ unresolved calls before conversion so a thread stays recoverable.
 
 ## License
 
-No license file yet — add one before treating this as reusable by others.
+MIT. See [`LICENSE`](LICENSE).
 
 `zod` is pinned to v3 and `ai` to v6 to match `@copilotkit/runtime`'s own dependencies.
 Mismatched majors produce two `ai` instances whose `ToolSet` types are incompatible, and

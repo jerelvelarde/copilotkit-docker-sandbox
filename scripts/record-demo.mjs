@@ -10,6 +10,7 @@
 
 import { chromium } from "playwright";
 import { mkdir, rm } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 
 const BASE_URL = process.argv[2];
@@ -22,7 +23,8 @@ if (!BASE_URL) {
 
 const VIEWPORT = { width: 1440, height: 900 };
 const SANDBOX_NAME = "demo-box";
-const WORKSPACE = "/Users/jerel-cpk/Projects/sbx-demo";
+/** Must sit under SANDBOX_WORKSPACE_ROOT (default ~/Projects) or the mount is refused. */
+const WORKSPACE = process.env.DEMO_WORKSPACE ?? path.join(os.homedir(), "Projects", "sbx-demo");
 
 /** Agent turns involve real LLM latency, image pulls, and VM boots. */
 const TURN_TIMEOUT = 240_000;

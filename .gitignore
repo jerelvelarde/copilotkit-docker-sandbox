@@ -44,3 +44,6 @@ next-env.d.ts
 
 # Demo recording artifacts (regenerate with scripts/record-demo.mjs)
 demo-output/
+
+# Git worktrees created inside the repo
+.claude/worktrees/

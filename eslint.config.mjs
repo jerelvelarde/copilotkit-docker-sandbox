@@ -12,6 +12,9 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Git worktrees live inside the repo and carry their own checkout of every
+    // source file. Without this, `pnpm lint` reports each of them twice.
+    ".claude/worktrees/**",
   ]),
 ]);
 

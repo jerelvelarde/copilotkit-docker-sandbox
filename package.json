@@ -2,6 +2,12 @@
   "name": "docker-sandbox",
   "version": "0.1.0",
   "private": true,
+  "description": "A CopilotKit agent that operates Docker Sandboxes microVMs from natural language.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jerelvelarde/copilotkit-docker-sandbox.git"
+  },
   "scripts": {
     "dev": "next dev",
     "build": "next build",
